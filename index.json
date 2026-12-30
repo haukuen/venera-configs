@@ -3,7 +3,7 @@
     "name": "拷贝漫画",
     "fileName": "copy_manga.js",
     "key": "copy_manga",
-    "version": "1.4.1"
+    "version": "1.4.3"
   },
   {
     "name": "Komiic",
@@ -21,7 +21,7 @@
     "name": "Picacg",
     "fileName": "picacg.js",
     "key": "picacg",
-    "version": "1.0.5"
+    "version": "1.0.6"
   },
   {
     "name": "nhentai",
@@ -53,14 +53,14 @@
     "name": "MangaDex",
     "fileName": "manga_dex.js",
     "key": "manga_dex",
-    "version": "1.1.1",
-    "description": "Account feature is not supported yet."
+    "version": "1.2.0",
+    "description": "Forum login and comments are supported."
   },
   {
     "name": "爱看漫",
     "fileName": "ikmmh.js",
     "key": "ikmmh",
-    "version": "1.0.5"
+    "version": "1.0.6"
   },
   {
     "name": "少年ジャンプ＋",
@@ -102,7 +102,7 @@
     "name": "漫蛙吧",
     "fileName": "manwaba.js",
     "key": "manwaba",
-    "version": "1.0.2"
+    "version": "1.0.3"
   },
   {
     "name": "Lanraragi",
@@ -120,7 +120,7 @@
     "name": "カドコミ",
     "fileName": "comic_walker.js",
     "key": "comic_walker",
-    "version": "1.0.0"
+    "version": "1.0.1"
   },
   {
     "name": "漫画1234",
@@ -138,7 +138,7 @@
     "name": "GoDa漫画",
     "fileName": "goda.js",
     "key": "goda",
-    "version": "1.0.0"
+    "version": "1.2.1"
   },
   {
     "name": "18漫画",

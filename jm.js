@@ -7,11 +7,11 @@ class JM extends ComicSource {
   // unique id of the source
   key = "jm";
 
-  version = "1.5.0";
+  version = "1.5.1";
 
   minAppVersion = "1.5.0";
 
-  static jmVersion = "2.0.16";
+  static jmVersion = "2.1.17";
 
   static jmPkgName = "com.example.app";
 
@@ -31,20 +31,20 @@ class JM extends ComicSource {
   hotTags = null;
 
   static fallbackServers = [
-    "www.cdntwice.org",
-    "www.cdnsha.org",
-    "www.cdnaspa.cc",
-    "www.cdnntr.cc",
+    "www.cdnbtd.net",
+    "www.cdnutc.cc",
+    "www.cdngwc.net",
+    "www.cdngwc.club",
   ];
 
   static apiDomains = [
-    "www.cdntwice.org",
-    "www.cdnsha.org",
-    "www.cdnaspa.cc",
-    "www.cdnntr.cc",
+    "www.cdnbtd.net",
+    "www.cdnutc.cc",
+    "www.cdngwc.net",
+    "www.cdngwc.club",
   ];
 
-  static imageUrl = "https://cdn-msp.jmapinodeudzn.net";
+  static imageUrl = "https://cdn-msp2.jmdanjonproxy.vip";
 
   static ua =
     "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36";
@@ -416,27 +416,28 @@ class JM extends ComicSource {
    * @param showConfirmDialog {boolean}
    */
   async refreshApiDomains(showConfirmDialog) {
-    let url =
-      "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt";
+    let urls = [
+      "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+      "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+      "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
+    ];
     let domainSecret = "diosfjckwpqpdfjkvnqQjsik";
     let title = "";
     let message = "";
     let servers = [];
     let domains = [];
-    let res = null;
-    try {
-      res = await fetch(url, { headers: this.baseHeaders });
-    } catch (error) {
-      res = null;
-    }
-    if (res && res.status === 200) {
+    for (let url of urls) {
       try {
-        let data = this.convertData(await res.text(), domainSecret);
-        let json = JSON.parse(data);
-        if (json["Server"]) {
-          title = "Update Success";
-          message = "\n";
-          servers = json["Server"].slice(0, 4);
+        let res = await fetch(url, { headers: this.baseHeaders });
+        if (res && res.status === 200) {
+          let data = this.convertData(await res.text(), domainSecret);
+          let json = JSON.parse(data);
+          if (Array.isArray(json["Server"]) && json["Server"].length > 0) {
+            title = "Update Success";
+            message = "\n";
+            servers = json["Server"].slice(0, 4);
+            break;
+          }
         }
       } catch (e) {}
     }

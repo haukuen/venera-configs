@@ -3,13 +3,60 @@ class Picacg extends ComicSource {
 
   key = "picacg";
 
-  version = "1.0.6";
+  version = "1.1.0";
 
   minAppVersion = "1.0.0";
 
   url = "https://cdn.jsdelivr.net/gh/haukuen/venera-configs@main/picacg.js";
 
   static defaultApiUrl = "https://picaapi.picacomic.com";
+
+  static defaultCategories = [
+    "大家都在看",
+    "大濕推薦",
+    "那年今天",
+    "官方都在看",
+    "嗶咔漢化",
+    "全彩",
+    "長篇",
+    "同人",
+    "短篇",
+    "圓神領域",
+    "碧藍幻想",
+    "CG雜圖",
+    "英語 ENG",
+    "生肉",
+    "純愛",
+    "百合花園",
+    "耽美花園",
+    "偽娘哲學",
+    "後宮閃光",
+    "扶他樂園",
+    "單行本",
+    "姐姐系",
+    "妹妹系",
+    "SM",
+    "性轉換",
+    "足の恋",
+    "人妻",
+    "NTR",
+    "強暴",
+    "非人類",
+    "艦隊收藏",
+    "Love Live",
+    "SAO 刀劍神域",
+    "Fate",
+    "東方",
+    "WEBTOON",
+    "禁書目錄",
+    "歐美",
+    "Cosplay",
+    "重口地帶",
+  ];
+
+  punchInInProgress = false;
+
+  categoryTitles = null;
 
   apiKey = "C69BAF41DA5ABD1FFEDC6D2FEA56B";
 
@@ -23,6 +70,9 @@ class Picacg extends ComicSource {
   }
 
   buildHeaders(method, path, token) {
+    if (this.loadSetting("punchInTask")) {
+      this.punchIn(true);
+    }
     let uuid = createUuid();
     let nonce = uuid.replace(/-/g, "");
     let time = (new Date().getTime() / 1000).toFixed(0);
@@ -50,6 +100,114 @@ class Picacg extends ComicSource {
       signature: signature,
       http_client: "dart:io",
     };
+  }
+
+  init() {
+    this.loadCategories();
+  }
+
+  getCategoryTitles() {
+    if (
+      !Array.isArray(this.categoryTitles) ||
+      this.categoryTitles.length === 0
+    ) {
+      let cached = this.loadData("categories");
+      this.categoryTitles =
+        Array.isArray(cached) && cached.length > 0
+          ? cached
+          : Picacg.defaultCategories;
+    }
+    return this.categoryTitles;
+  }
+
+  async loadCategories() {
+    if (!this.isLogged) {
+      return;
+    }
+    try {
+      let request = async () =>
+        Network.get(
+          `${this.loadSetting("base_url")}/categories`,
+          this.buildHeaders("GET", "categories", this.loadData("token")),
+        );
+      let res = await request();
+      if (res.status === 401) {
+        await this.account.reLogin();
+        res = await request();
+      }
+      if (res.status !== 200) {
+        return;
+      }
+      let data = JSON.parse(res.body);
+      let titles = (data.data?.categories ?? [])
+        .filter((c) => c && c.title && c.active !== false && !c.isWeb)
+        .map((c) => c.title);
+      if (titles.length > 0) {
+        this.categoryTitles = titles;
+        this.saveData("categories", titles);
+      }
+    } catch (e) {
+      // Keep cached or built-in categories on failure
+    }
+  }
+
+  async punchIn(isTask = false) {
+    if (this.punchInInProgress) {
+      return;
+    }
+    this.punchInInProgress = true;
+    try {
+      const today = new Date().toLocaleDateString("zh-CN");
+      if (this.loadData("lastPunchInDate") === today) {
+        if (isTask) {
+          return;
+        }
+        throw this.translate("Already punched in today");
+      }
+      if (!this.isLogged) {
+        if (isTask) {
+          return;
+        }
+        throw this.translate("Please login to punch in");
+      }
+      let request = async () =>
+        Network.post(
+          `${this.loadSetting("base_url")}/users/punch-in`,
+          this.buildHeaders("POST", "users/punch-in", this.loadData("token")),
+          "{}",
+        );
+      let res = await request();
+      if (res.status === 401) {
+        await this.account.reLogin();
+        res = await request();
+      }
+      if (res.status !== 200) {
+        let message = "Invalid status code: " + res.status;
+        try {
+          let json = JSON.parse(res.body);
+          if (json.message) {
+            message = json.message;
+          }
+        } catch (e) {}
+        throw message;
+      }
+      let json = JSON.parse(res.body);
+      if (json.data?.res?.status && json.data.res.status !== "ok") {
+        throw json.data.res.status;
+      }
+      this.saveData("lastPunchInDate", today);
+      if (!isTask) {
+        UI.showMessage(this.translate("Punch in success"));
+      }
+    } catch (e) {
+      if (isTask) {
+        return;
+      }
+      UI.showMessage(String(e));
+      throw e;
+    } finally {
+      this.punchInInProgress = false;
+    }
   }
 
   account = {
@@ -111,6 +269,33 @@ class Picacg extends ComicSource {
   }
 
   explore = [
+    {
+      title: "Picacg Collections",
+      type: "multiPartPage",
+      load: async () => {
+        if (!this.isLogged) {
+          throw "Not logged in";
+        }
+        let request = async () =>
+          Network.get(
+            `${this.loadSetting("base_url")}/collections`,
+            this.buildHeaders("GET", "collections", this.loadData("token")),
+          );
+        let res = await request();
+        if (res.status === 401) {
+          await this.account.reLogin();
+          res = await request();
+        }
+        if (res.status !== 200) {
+          throw "Invalid status code: " + res.status;
+        }
+        let data = JSON.parse(res.body);
+        return (data.data?.collections ?? []).map((c) => ({
+          title: c.title,
+          comics: (c.comics ?? []).map((e) => this.parseComic(e)),
+        }));
+      },
+    },
     {
       title: "Picacg Random",
       type: "multiPageComicList",
@@ -308,50 +493,18 @@ class Picacg extends ComicSource {
     parts: [
       {
         name: "主题",
-        type: "fixed",
-        categories: [
-          "大家都在看",
-          "大濕推薦",
-          "那年今天",
-          "官方都在看",
-          "嗶咔漢化",
-          "全彩",
-          "長篇",
-          "同人",
-          "短篇",
-          "圓神領域",
-          "碧藍幻想",
-          "CG雜圖",
-          "英語 ENG",
-          "生肉",
-          "純愛",
-          "百合花園",
-          "耽美花園",
-          "偽娘哲學",
-          "後宮閃光",
-          "扶他樂園",
-          "單行本",
-          "姐姐系",
-          "妹妹系",
-          "SM",
-          "性轉換",
-          "足の恋",
-          "人妻",
-          "NTR",
-          "強暴",
-          "非人類",
-          "艦隊收藏",
-          "Love Live",
-          "SAO 刀劍神域",
-          "Fate",
-          "東方",
-          "WEBTOON",
-          "禁書目錄",
-          "歐美",
-          "Cosplay",
-          "重口地帶",
-        ],
-        itemType: "category",
+        type: "dynamic",
+        loader: () =>
+          this.getCategoryTitles().map((title) => ({
+            label: title,
+            target: {
+              page: "category",
+              attributes: {
+                category: title,
+                param: null,
+              },
+            },
+          })),
       },
     ],
     enableRankingPage: true,
@@ -445,32 +598,39 @@ class Picacg extends ComicSource {
   /// 搜索
   search = {
     load: async (keyword, options, page) => {
-      let res = await Network.post(
-        `${this.loadSetting("base_url")}/comics/advanced-search?page=${page}`,
-        this.buildHeaders(
-          "POST",
-          `comics/advanced-search?page=${page}`,
-          this.loadData("token"),
-        ),
-        JSON.stringify({
+      let categories = [];
+      try {
+        categories = JSON.parse(options[1] ?? "[]");
+      } catch (e) {
+        categories = [];
+      }
+      if (!Array.isArray(categories)) {
+        categories = [];
+      }
+      let buildBody = () => {
+        let body = {
           keyword: keyword,
           sort: options[0],
-        }),
-      );
-      if (res.status === 401) {
-        await this.account.reLogin();
-        res = await Network.post(
+        };
+        if (categories.length > 0) {
+          body.categories = categories;
+        }
+        return JSON.stringify(body);
+      };
+      let request = async () =>
+        Network.post(
           `${this.loadSetting("base_url")}/comics/advanced-search?page=${page}`,
           this.buildHeaders(
             "POST",
             `comics/advanced-search?page=${page}`,
             this.loadData("token"),
           ),
-          JSON.stringify({
-            keyword: keyword,
-            sort: options[0],
-          }),
+          buildBody(),
         );
+      let res = await request();
+      if (res.status === 401) {
+        await this.account.reLogin();
+        res = await request();
       }
       if (res.status !== 200) {
         throw "Invalid status code: " + res.status;
@@ -494,6 +654,12 @@ class Picacg extends ComicSource {
           "vd-Most nominated",
         ],
         label: "Sort",
+      },
+      {
+        type: "multi-select",
+        options: Picacg.defaultCategories.map((c) => `${c}-${c}`),
+        label: "Categories",
+        default: [],
       },
     ],
   };
@@ -845,6 +1011,18 @@ class Picacg extends ComicSource {
           keyword: tag,
           param: "c",
         };
+      } else if (namespace === "Chinese Team") {
+        return {
+          action: "category",
+          keyword: tag,
+          param: "ct",
+        };
+      } else if (namespace === "Tags") {
+        return {
+          action: "category",
+          keyword: tag,
+          param: "t",
+        };
       } else {
         return {
           action: "search",
@@ -908,6 +1086,17 @@ class Picacg extends ComicSource {
       ],
       default: "dd",
     },
+    punchInTask: {
+      title: "Daily Punch-in Task",
+      type: "switch",
+      default: false,
+    },
+    punchIn: {
+      title: "Manual Punch-in",
+      type: "callback",
+      buttonText: "Punch in",
+      callback: () => this.punchIn(),
+    },
   };
 
   translation = {
@@ -932,6 +1121,13 @@ class Picacg extends ComicSource {
       "App channel": "分流",
       "Favorite sort": "收藏排序",
       Sort: "排序",
+      "Picacg Collections": "哔咔合集",
+      "Daily Punch-in Task": "每日自动打卡",
+      "Manual Punch-in": "手动打卡",
+      "Punch in": "打卡",
+      "Already punched in today": "今日已打卡",
+      "Please login to punch in": "请先登录后再打卡",
+      "Punch in success": "打卡成功",
     },
     zh_TW: {
       "Picacg Random": "哔咔隨機",
@@ -954,6 +1150,13 @@ class Picacg extends ComicSource {
       "App channel": "分流",
       "Favorite sort": "收藏排序",
       Sort: "排序",
+      "Picacg Collections": "嗶咔合集",
+      "Daily Punch-in Task": "每日自動打卡",
+      "Manual Punch-in": "手動打卡",
+      "Punch in": "打卡",
+      "Already punched in today": "今日已打卡",
+      "Please login to punch in": "請先登入後再打卡",
+      "Punch in success": "打卡成功",
     },
   };
 }

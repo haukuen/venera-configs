@@ -7,7 +7,7 @@ class JM extends ComicSource {
   // unique id of the source
   key = "jm";
 
-  version = "1.4.0";
+  version = "1.5.0";
 
   minAppVersion = "1.5.0";
 
@@ -20,7 +20,24 @@ class JM extends ComicSource {
 
   dailyCheckInInProgress = false;
 
+  commentReplyCache = new Map();
+
+  folderCache = null;
+
+  favoriteFolderCache = new Map();
+
+  comicFavoriteCache = new Map();
+
+  hotTags = null;
+
   static fallbackServers = [
+    "www.cdntwice.org",
+    "www.cdnsha.org",
+    "www.cdnaspa.cc",
+    "www.cdnntr.cc",
+  ];
+
+  static apiDomains = [
     "www.cdntwice.org",
     "www.cdnsha.org",
     "www.cdnaspa.cc",
@@ -55,6 +72,270 @@ class JM extends ComicSource {
 
   isNum(str) {
     return /^\d+$/.test(str);
+  }
+
+  normalizeId(input) {
+    if (input === null || input === undefined) return input;
+    let id = String(input).trim();
+    if (/^jm/i.test(id)) {
+      id = id.substring(2);
+    }
+    if (/^\d+$/.test(id)) {
+      return id;
+    }
+    let match =
+      id.match(/\/album\/(\d+)/i) ||
+      id.match(/\/photo\/(\d+)/i) ||
+      id.match(/[?&](?:aid|id)=(\d+)/i) ||
+      id.match(/jm(\d+)/i);
+    if (match) {
+      return match[1];
+    }
+    return id;
+  }
+
+  toText(value) {
+    if (value === null || value === undefined) return "";
+    if (Array.isArray(value)) {
+      return value
+        .map((e) =>
+          typeof e === "object" && e !== null
+            ? this.toText(e.name ?? e.tag ?? e.title ?? e.id ?? "")
+            : this.toText(e),
+        )
+        .filter((e) => e.length > 0)
+        .join(", ");
+    }
+    if (typeof value === "object") {
+      return this.toText(value.name ?? value.tag ?? value.title ?? "");
+    }
+    return String(value);
+  }
+
+  toList(value) {
+    if (value === null || value === undefined) return [];
+    if (Array.isArray(value)) {
+      return value.map((e) => this.toText(e)).filter((e) => e.length > 0);
+    }
+    let text = this.toText(value).trim();
+    return text ? [text] : [];
+  }
+
+  stripHtml(raw) {
+    let s = this.toText(raw ?? "");
+    if (!s.includes("<")) {
+      return s.trim();
+    }
+    s = s.replace(/<\s*br\s*\/?\s*>/gi, "\n");
+    s = s.replace(/<\/\s*(p|div|li|tr)\s*>/gi, "\n");
+    s = s.replace(/<[^>]*>/g, "");
+    s = s
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&apos;/g, "'");
+    return s
+      .split("\n")
+      .map((line) => line.trim())
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  parseCount(value) {
+    if (value === null || value === undefined || value === "") return 0;
+    if (typeof value === "number") return isNaN(value) ? 0 : value;
+    let s = String(value)
+      .trim()
+      .replace(/,/g, "");
+    if (!s) return 0;
+    let match = s.match(/^([\d.]+)\s*([kKmM萬万]?)/);
+    if (!match) return 0;
+    let n = parseFloat(match[1]);
+    if (isNaN(n)) return 0;
+    let unit = match[2].toLowerCase();
+    if (unit === "k") n *= 1000;
+    else if (unit === "m") n *= 1000000;
+    else if (unit === "萬" || unit === "万") n *= 10000;
+    return Math.round(n);
+  }
+
+  formatDate(value) {
+    if (value === null || value === undefined || value === "") return "";
+    let n = Number(value);
+    if (!n || isNaN(n)) {
+      let d = new Date(value);
+      if (isNaN(d.getTime())) return "";
+      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    }
+    let d = new Date(n < 1e12 ? n * 1000 : n);
+    if (isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
+  extractAlbumList(data) {
+    if (Array.isArray(data)) {
+      return { list: data, total: data.length };
+    }
+    if (!data || typeof data !== "object") {
+      return { list: [], total: 0 };
+    }
+    let list = [];
+    for (let key of ["list", "content", "item", "items", "albums", "data"]) {
+      if (Array.isArray(data[key])) {
+        list = data[key];
+        break;
+      }
+    }
+    let totalRaw = data.total ?? data.totalCnt ?? data.total_count ?? data.count;
+    let total = Number(totalRaw);
+    if (isNaN(total) || total < 0) {
+      total = list.length;
+    }
+    return { list: list, total: total };
+  }
+
+  parseComicList(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((e) => {
+        if (!e) return false;
+        let id = e.id ?? e.aid;
+        return id !== null && id !== undefined;
+      })
+      .map((e) => this.parseComic(e));
+  }
+
+  cacheCommentReplies(list) {
+    if (!Array.isArray(list)) return;
+    for (let e of list) {
+      if (!e) continue;
+      let cid = e.CID ?? e.cid;
+      if (cid === null || cid === undefined) continue;
+      this.commentReplyCache.set(
+        String(cid),
+        Array.isArray(e.replys) ? e.replys : [],
+      );
+    }
+  }
+
+  parseComment(e) {
+    let photo = e.photo ? String(e.photo) : "";
+    let avatar;
+    if (photo && !photo.startsWith("nopic-")) {
+      avatar = /^https?:\/\//i.test(photo) ? photo : this.getAvatarUrl(photo);
+    }
+    let replies = Array.isArray(e.replys) ? e.replys : [];
+    let cid = e.CID ?? e.cid;
+    let score;
+    if (e.likes !== undefined && e.likes !== null && e.likes !== "") {
+      score = this.parseCount(e.likes);
+    }
+    let isLiked;
+    if (e.liked !== undefined && e.liked !== null) {
+      isLiked =
+        e.liked === true ||
+        e.liked === 1 ||
+        e.liked === "1" ||
+        e.liked === "true";
+    }
+    return new Comment({
+      id: cid !== null && cid !== undefined ? String(cid) : undefined,
+      userName: this.toText(e.nickname || e.username || ""),
+      avatar: avatar,
+      content: this.stripHtml(e.content),
+      time:
+        e.addtime !== undefined && e.addtime !== null
+          ? String(e.addtime)
+          : undefined,
+      replyCount: replies.length,
+      score: score,
+      isLiked: isLiked,
+    });
+  }
+
+  buildSearchTimeOptions() {
+    let now = new Date();
+    let year = now.getFullYear();
+    let options = ["all-全部", "month-本月", "lastMonth-上月"];
+    for (let i = 0; i < 5; i++) {
+      let y = year - i;
+      options.push(`${y}-${y}年`);
+    }
+    return options;
+  }
+
+  getSubCategoryOptions(param) {
+    const map = {
+      doujin: [
+        "all-全部",
+        "CG-CG",
+        "chinese-漢化",
+        "japanese-日語",
+        "no_mosaic-無碼",
+        "coloring-上色",
+      ],
+      short: [
+        "all-全部",
+        "chinese-漢化",
+        "japanese-日語",
+        "no_mosaic-無碼",
+        "coloring-上色",
+      ],
+      single: [
+        "all-全部",
+        "chinese-漢化",
+        "japanese-日語",
+        "youth-青年漫",
+        "no_mosaic-無碼",
+        "coloring-上色",
+      ],
+      hanman: ["all-全部", "chinese-漢化"],
+      meiman: [
+        "all-全部",
+        "18scan-18SCAN",
+        "manhwa-韓漫",
+        "comic-美漫",
+        "other-其他",
+        "irodori-IRODORI",
+        "fakku-FAKKU",
+      ],
+      another: ["all-全部", "other-其他", "3d-3D", "cosplay-Cosplay"],
+    };
+    return map[param] ?? null;
+  }
+
+  async loadHotTags() {
+    try {
+      let res = await this.get(`${this.baseUrl}/hot_tags`);
+      let data = JSON.parse(res);
+      let list = Array.isArray(data)
+        ? data
+        : (data.list ?? data.tags ?? data.content ?? []);
+      let tags = (Array.isArray(list) ? list : [])
+        .map((e) =>
+          typeof e === "string" ? e : (e?.tag ?? e?.name ?? e?.title ?? ""),
+        )
+        .map((e) => String(e).trim())
+        .filter((e) => e.length > 0);
+      if (tags.length > 0) {
+        this.hotTags = tags;
+        this.saveData("hot_tags", tags);
+      }
+    } catch (e) {
+      // ignore hot tags failure
+    }
+  }
+
+  getHotTags() {
+    if (!Array.isArray(this.hotTags)) {
+      let cached = this.loadData("hot_tags");
+      this.hotTags = Array.isArray(cached) ? cached : [];
+    }
+    return this.hotTags;
   }
 
   get baseHeaders() {
@@ -119,9 +400,15 @@ class JM extends ComicSource {
   }
 
   async init() {
-    if (this.loadSetting("refreshDomainsOnStart"))
-      await this.refreshApiDomains(false);
-    this.refreshImgUrl(false);
+    if (this.loadSetting("refreshDomainsOnStart")) {
+      try {
+        await this.refreshApiDomains(false);
+      } catch (e) {}
+    }
+    try {
+      await this.refreshImgUrl(false);
+    } catch (e) {}
+    this.loadHotTags();
   }
 
   /**
@@ -143,13 +430,15 @@ class JM extends ComicSource {
       res = null;
     }
     if (res && res.status === 200) {
-      let data = this.convertData(await res.text(), domainSecret);
-      let json = JSON.parse(data);
-      if (json["Server"]) {
-        title = "Update Success";
-        message = "\n";
-        servers = json["Server"].slice(0, 4);
-      }
+      try {
+        let data = this.convertData(await res.text(), domainSecret);
+        let json = JSON.parse(data);
+        if (json["Server"]) {
+          title = "Update Success";
+          message = "\n";
+          servers = json["Server"].slice(0, 4);
+        }
+      } catch (e) {}
     }
     if (servers.length === 0) {
       title = "Update Failed";
@@ -203,17 +492,24 @@ class JM extends ComicSource {
    * @returns {Comic}
    */
   parseComic(comic) {
-    let id = comic.id.toString();
-    let author = comic.author;
-    let title = comic.name;
-    let description = comic.description ?? "";
+    let rawId = comic.id ?? comic.aid ?? comic._id ?? "";
+    let id = this.normalizeId(rawId);
+    let author = this.toText(comic.author);
+    let title = this.toText(comic.name);
+    let description = this.toText(comic.description ?? "");
     let cover = this.getCoverUrl(id);
     let tags = [];
-    if (comic["category"]["title"]) {
-      tags.push(comic["category"]["title"]);
+    let category = comic.category;
+    let categoryTitle =
+      typeof category === "string" ? category : category?.title;
+    if (categoryTitle) {
+      tags.push(this.toText(categoryTitle));
     }
-    if (comic["category_sub"]["title"]) {
-      tags.push(comic["category_sub"]["title"]);
+    let categorySub = comic.category_sub;
+    let categorySubTitle =
+      typeof categorySub === "string" ? categorySub : categorySub?.title;
+    if (categorySubTitle) {
+      tags.push(this.toText(categorySubTitle));
     }
     return new Comic({
       id: id,
@@ -310,31 +606,27 @@ class JM extends ComicSource {
   async dailyCheckIn(isTask = false) {
     if (this.dailyCheckInInProgress) return;
     this.dailyCheckInInProgress = true;
-    const throwError = (msg) => {
-      UI.showMessage(msg);
-      throw msg;
-    };
     try {
       const lastCheckInDate = this.loadData("lastCheckInDate");
       const today = new Date().toLocaleDateString("zh-CN");
       if (lastCheckInDate && lastCheckInDate === today) {
         if (isTask) return;
-        throwError("Already checked in today");
+        throw "Already checked in today";
       }
       if (!this.isLogged) {
         if (isTask) return;
-        throwError("Please login to check-in");
+        throw "Please login to check-in";
       }
       const uid = this.loadData("uid");
       if (!uid) {
-        throwError("Invalid uid, please login again");
+        throw "Invalid uid, please login again";
       }
       const checkRecordRes = await this.get(
         `${this.baseUrl}/daily?user_id=${uid}`,
       );
       const checkRecord = JSON.parse(checkRecordRes);
       if (!("daily_id" in checkRecord)) {
-        throwError("Invalid daily_id, check-in failed");
+        throw "Invalid daily_id, check-in failed";
       }
       const daily_id = checkRecord.daily_id;
       const checkResultRes = await this.post(
@@ -343,10 +635,14 @@ class JM extends ComicSource {
       );
       const checkResult = JSON.parse(checkResultRes);
       if (!checkResult.msg) {
-        throwError("Invalid check-in result, check-in failed");
+        throw "Invalid check-in result, check-in failed";
       }
       UI.showMessage(checkResult.msg);
       this.saveData("lastCheckInDate", today);
+    } catch (e) {
+      if (isTask) return;
+      UI.showMessage(String(e));
+      throw e;
     } finally {
       this.dailyCheckInInProgress = false;
     }
@@ -367,9 +663,16 @@ class JM extends ComicSource {
         `username=${encodeURIComponent(account)}&password=${encodeURIComponent(pwd)}`,
       );
       let json = JSON.parse(res);
-      if (json.uid) {
-        this.saveData("uid", json.uid);
+      if (json.status === "fail") {
+        throw json.msg ?? "Failed to login";
       }
+      if (!json.uid) {
+        throw json.msg ?? "Failed to login: invalid response";
+      }
+      this.saveData("uid", String(json.uid));
+      this.folderCache = null;
+      this.favoriteFolderCache.clear();
+      this.commentReplyCache.clear();
       return "ok";
     },
 
@@ -380,6 +683,12 @@ class JM extends ComicSource {
       for (let url of JM.apiDomains) {
         Network.deleteCookies(url);
       }
+      this.deleteData("uid");
+      this.deleteData("lastCheckInDate");
+      this.folderCache = null;
+      this.favoriteFolderCache.clear();
+      this.commentReplyCache.clear();
+      this.comicFavoriteCache.clear();
     },
 
     // {string?} - register url
@@ -429,6 +738,54 @@ class JM extends ComicSource {
         return result;
       },
     },
+    {
+      title: "禁漫天堂 隨機推薦",
+      type: "multiPageComicList",
+      load: async (page) => {
+        let res = await this.get(`${this.baseUrl}/random_recommend`);
+        let data = JSON.parse(res);
+        let extracted = this.extractAlbumList(data);
+        return {
+          comics: this.parseComicList(extracted.list),
+          maxPage: 1,
+        };
+      },
+    },
+    {
+      title: "禁漫天堂 觀看歷史",
+      type: "multiPageComicList",
+      load: async (page) => {
+        if (!this.isLogged) {
+          throw this.translate("Please login first");
+        }
+        let res = await this.get(`${this.baseUrl}/watch_list?page=${page}`);
+        let data = JSON.parse(res);
+        let extracted = this.extractAlbumList(data);
+        return {
+          comics: this.parseComicList(extracted.list),
+          maxPage: Math.max(1, Math.ceil(extracted.total / 20)),
+        };
+      },
+    },
+    {
+      title: "禁漫天堂 追更",
+      type: "multiPageComicList",
+      load: async (page) => {
+        if (!this.isLogged) {
+          throw this.translate("Please login first");
+        }
+        let res = await this.post(
+          `${this.baseUrl}/album_tracking`,
+          `page=${page}`,
+        );
+        let data = JSON.parse(res);
+        let extracted = this.extractAlbumList(data);
+        return {
+          comics: this.parseComicList(extracted.list),
+          maxPage: Math.max(1, Math.ceil(extracted.total / 20)),
+        };
+      },
+    },
   ];
 
   // categories
@@ -440,6 +797,13 @@ class JM extends ComicSource {
         name: "每週必看",
         type: "fixed",
         categories: ["每週必看"],
+        itemType: "category",
+      },
+      {
+        name: "連載更新",
+        type: "fixed",
+        categories: ["每週連載"],
+        categoryParams: ["serialization"],
         itemType: "category",
       },
       {
@@ -491,7 +855,6 @@ class JM extends ComicSource {
           "全彩",
           "女性向",
           "完結",
-          "純愛",
           "禁漫漢化組",
         ],
         itemType: "search",
@@ -542,10 +905,24 @@ class JM extends ComicSource {
         itemType: "search",
       },
       {
-        name: "特殊PLAY",
+        name: "其他標籤",
         type: "fixed",
         categories: ["CG", "重口", "獵奇", "非H", "血腥暴力", "站長推薦"],
         itemType: "search",
+      },
+      {
+        name: "熱門標籤",
+        type: "dynamic",
+        loader: () =>
+          this.getHotTags().map((tag) => ({
+            label: tag,
+            target: {
+              page: "search",
+              attributes: {
+                keyword: tag,
+              },
+            },
+          })),
       },
     ],
     // enable ranking page
@@ -563,16 +940,29 @@ class JM extends ComicSource {
      * @returns {Promise<{comics: Comic[], maxPage: number}>}
      */
     load: async (category, param, options, page) => {
-      if (category !== "每週必看") {
-        param ??= category;
-        param = encodeURIComponent(param);
+      if (param === "serialization") {
+        let type = options[0] ?? "all";
         let res = await this.get(
-          `${this.baseUrl}/categories/filter?o=${options[0]}&c=${param}&page=${page}`,
+          `${this.baseUrl}/serialization?type=${encodeURIComponent(type)}&date=0&page=${page}`,
         );
         let data = JSON.parse(res);
-        let total = data.total;
-        let maxPage = Math.ceil(total / 80);
-        let comics = data.content.map((e) => this.parseComic(e));
+        let extracted = this.extractAlbumList(data);
+        return {
+          comics: this.parseComicList(extracted.list),
+          maxPage: Math.max(1, Math.ceil(extracted.total / 40)),
+        };
+      }
+      if (category !== "每週必看") {
+        let slug = param ?? category;
+        let sub = options[1] && options[1] !== "all" ? options[1] : null;
+        let c = sub ? `${slug}_${sub}` : slug;
+        let res = await this.get(
+          `${this.baseUrl}/categories/filter?o=${options[0]}&c=${encodeURIComponent(c)}&page=${page}`,
+        );
+        let data = JSON.parse(res);
+        let total = Number(data.total) || 0;
+        let maxPage = Math.max(1, Math.ceil(total / 80));
+        let comics = this.parseComicList(data.content ?? []);
         return {
           comics: comics,
           maxPage: maxPage,
@@ -582,7 +972,7 @@ class JM extends ComicSource {
           `${this.baseUrl}/week/filter?id=${options[0]}&type=${options[1]}&page=0`,
         );
         let data = JSON.parse(res);
-        let comics = data.list.map((e) => this.parseComic(e));
+        let comics = this.parseComicList(data.list ?? []);
         return {
           comics: comics,
           maxPage: 1,
@@ -596,8 +986,16 @@ class JM extends ComicSource {
      * @return {Promise<{options: string[], label?: string}[]>} - return a list of option group, each group contains a list of options
      */
     optionLoader: async (category, param) => {
-      if (category !== "每週必看") {
+      if (param === "serialization") {
         return [
+          {
+            label: "類型",
+            options: ["all-全部", "manga-日漫", "hanman-韓漫"],
+          },
+        ];
+      }
+      if (category !== "每週必看") {
+        let groups = [
           {
             label: "排序",
             // For a single option, use `-` to separate the value and text, left for value, right for text
@@ -612,6 +1010,15 @@ class JM extends ComicSource {
             ],
           },
         ];
+        let slug = param ?? category;
+        let subs = this.getSubCategoryOptions(slug);
+        if (subs) {
+          groups.push({
+            label: "子分類",
+            options: subs,
+          });
+        }
+        return groups;
       } else {
         let res = await this.get(`${this.baseUrl}/week`);
         let data = JSON.parse(res);
@@ -659,15 +1066,35 @@ class JM extends ComicSource {
       keyword = keyword.trim();
       keyword = encodeURIComponent(keyword);
       keyword = keyword.replace(/%20/g, "+");
+      let timeOption = options[1] ?? "all";
       let url = `${this.baseUrl}/search?search_query=${keyword}&o=${options[0]}`;
+      let now = new Date();
+      let year = null;
+      let month = null;
+      if (timeOption === "month") {
+        year = now.getFullYear();
+        month = now.getMonth() + 1;
+      } else if (timeOption === "lastMonth") {
+        let prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        year = prev.getFullYear();
+        month = prev.getMonth() + 1;
+      } else if (/^\d{4}$/.test(String(timeOption))) {
+        year = Number(timeOption);
+      }
+      if (year) {
+        url += `&y=${year}`;
+      }
+      if (month) {
+        url += `&m=${month}`;
+      }
       if (page > 1) {
         url += `&page=${page}`;
       }
       let res = await this.get(url);
       let data = JSON.parse(res);
-      let total = data.total;
-      let maxPage = Math.ceil(total / 80);
-      let comics = data.content.map((e) => this.parseComic(e));
+      let total = this.parseCount(data.total);
+      let maxPage = Math.max(1, Math.ceil(total / 80));
+      let comics = this.parseComicList(data.content ?? []);
       return {
         comics: comics,
         maxPage: maxPage,
@@ -691,8 +1118,65 @@ class JM extends ComicSource {
         // option label
         label: "排序",
       },
+      {
+        type: "select",
+        options: this.buildSearchTimeOptions(),
+        label: "時間",
+      },
     ],
   };
+
+  async toggleFavorite(comicId) {
+    let res = await this.post(
+      `${this.baseUrl}/favorite`,
+      `aid=${encodeURIComponent(comicId)}`,
+    );
+    let json = null;
+    try {
+      json = JSON.parse(res);
+    } catch (e) {}
+    if (json && json.status === "fail") {
+      throw json.msg ?? "Favorite action failed";
+    }
+    return json || {};
+  }
+
+  async moveFavorite(comicId, folderId) {
+    let res = await this.post(
+      `${this.baseUrl}/favorite_folder`,
+      `type=move&folder_id=${encodeURIComponent(folderId)}&aid=${encodeURIComponent(comicId)}`,
+    );
+    let json = null;
+    try {
+      json = JSON.parse(res);
+    } catch (e) {}
+    if (json && json.status === "fail") {
+      throw json.msg ?? "Failed to move favorite";
+    }
+    return json || {};
+  }
+
+  async isComicInFolder(comicId, folderId) {
+    let order = this.loadSetting("favoriteOrder") || "mr";
+    let page = 1;
+    while (page <= 100) {
+      let res = await this.get(
+        `${this.baseUrl}/favorite?folder_id=${encodeURIComponent(folderId)}&page=${page}&o=${encodeURIComponent(order)}`,
+      );
+      let json = JSON.parse(res);
+      let list = json.list ?? [];
+      if (list.some((e) => String(e.id ?? e.aid) === String(comicId))) {
+        return true;
+      }
+      let total = Number(json.total) || 0;
+      let maxPage = Math.max(1, Math.ceil(total / 20));
+      if (page >= maxPage || list.length === 0) {
+        return false;
+      }
+      page++;
+    }
+    return false;
+  }
 
   // favorite related
   favorites = {
@@ -707,15 +1191,47 @@ class JM extends ComicSource {
      * @returns {Promise<any>} - return any value to indicate success
      */
     addOrDelFavorite: async (comicId, folderId, isAdding, favoriteId) => {
-      if (isAdding) {
-        await this.post(`${this.baseUrl}/favorite`, `aid=${comicId}`);
-        await this.post(
-          `${this.baseUrl}/favorite_folder`,
-          `type=move&folder_id=${folderId}&aid=${comicId}`,
-        );
-      } else {
-        await this.post(`${this.baseUrl}/favorite`, `aid=${comicId}`);
+      let id = this.normalizeId(comicId);
+      if (!/^\d+$/.test(String(id))) {
+        throw "Invalid comic id";
       }
+      let targetFolder = folderId ? String(folderId) : "0";
+      let cached = this.favoriteFolderCache.get(id);
+      let alreadyFavorite = Array.isArray(cached)
+        ? cached.length > 0
+        : undefined;
+      if (isAdding) {
+        if (alreadyFavorite === true) {
+          if (targetFolder !== "0") {
+            await this.moveFavorite(id, targetFolder);
+            this.favoriteFolderCache.set(id, [targetFolder]);
+          }
+          return "ok";
+        }
+        let result = await this.toggleFavorite(id);
+        if (result.type === "remove") {
+          // Already favorited: restore, then move to target folder.
+          await this.toggleFavorite(id);
+        }
+        if (targetFolder !== "0") {
+          await this.moveFavorite(id, targetFolder);
+        }
+        this.favoriteFolderCache.set(id, [targetFolder]);
+        this.comicFavoriteCache.set(id, true);
+        return "ok";
+      }
+      if (alreadyFavorite === false) {
+        throw "Not favorited";
+      }
+      let result = await this.toggleFavorite(id);
+      if (result.type === "add") {
+        // Was not favorited: restore original state and fail.
+        await this.toggleFavorite(id);
+        throw "Not favorited";
+      }
+      this.favoriteFolderCache.set(id, []);
+      this.comicFavoriteCache.set(id, false);
+      return "ok";
     },
     /**
      * load favorite folders.
@@ -725,17 +1241,94 @@ class JM extends ComicSource {
      * @returns {Promise<{folders: {[p: string]: string}, favorited: string[]}>} - `folders` is a map of folder id to folder name, `favorited` is a list of folder id which contains the comic
      */
     loadFolders: async (comicId) => {
-      let res = await this.get(`${this.baseUrl}/favorite`);
-      let folders = {
-        0: this.translate("All"),
-      };
-      let json = JSON.parse(res);
-      for (let e of json.folder_list) {
-        folders[e.FID.toString()] = e.name;
+      const folderCacheTTL = 5 * 60 * 1000;
+      let folders;
+      let folderList;
+      if (
+        this.folderCache &&
+        Date.now() - this.folderCache.ts < folderCacheTTL
+      ) {
+        folders = this.folderCache.folders;
+        folderList = this.folderCache.folderList;
+      } else {
+        let res = await this.get(`${this.baseUrl}/favorite`);
+        let json = JSON.parse(res);
+        folders = {
+          0: this.translate("All"),
+        };
+        folderList = Array.isArray(json.folder_list) ? json.folder_list : [];
+        for (let e of folderList) {
+          if (e && e.FID !== undefined && e.FID !== null) {
+            folders[e.FID.toString()] = e.name ?? e.FID.toString();
+          }
+        }
+        this.folderCache = {
+          ts: Date.now(),
+          folders: folders,
+          folderList: folderList,
+        };
+      }
+      let favorited = [];
+      if (comicId) {
+        let id = this.normalizeId(comicId);
+        if (/^\d+$/.test(String(id))) {
+          if (this.favoriteFolderCache.has(id)) {
+            favorited = this.favoriteFolderCache.get(id);
+          } else {
+            let isFavorite = this.comicFavoriteCache.get(id);
+            if (isFavorite === undefined) {
+              try {
+                let albumRes = await this.get(
+                  `${this.baseUrl}/album?id=${encodeURIComponent(id)}`,
+                );
+                let album = JSON.parse(albumRes);
+                isFavorite = !!(album.is_favorite ?? false);
+                this.comicFavoriteCache.set(id, isFavorite);
+              } catch (e) {
+                if (e === "Login expired") throw e;
+                isFavorite = null;
+              }
+            }
+            if (isFavorite === false) {
+              favorited = [];
+            } else {
+              let found = [];
+              for (let e of folderList) {
+                let fid =
+                  e && e.FID !== undefined && e.FID !== null
+                    ? e.FID.toString()
+                    : "";
+                if (!fid) continue;
+                try {
+                  if (await this.isComicInFolder(id, fid)) {
+                    found.push(fid);
+                  }
+                } catch (e) {
+                  if (e === "Login expired") throw e;
+                }
+              }
+              if (found.length === 0) {
+                if (isFavorite === true) {
+                  found = ["0"];
+                } else {
+                  try {
+                    if (await this.isComicInFolder(id, "0")) {
+                      found = ["0"];
+                    }
+                  } catch (e) {
+                    if (e === "Login expired") throw e;
+                  }
+                }
+              }
+              favorited = found;
+            }
+            this.favoriteFolderCache.set(id, favorited);
+          }
+        }
       }
       return {
         folders: folders,
-        favorited: [],
+        favorited: favorited,
       };
     },
     /**
@@ -746,8 +1339,10 @@ class JM extends ComicSource {
     addFolder: async (name) => {
       await this.post(
         `${this.baseUrl}/favorite_folder`,
-        `type=add&folder_name=${name}`,
+        `type=add&folder_name=${encodeURIComponent(name)}`,
       );
+      this.folderCache = null;
+      this.favoriteFolderCache.clear();
     },
     /**
      * delete a folder
@@ -757,8 +1352,10 @@ class JM extends ComicSource {
     deleteFolder: async (folderId) => {
       await this.post(
         `${this.baseUrl}/favorite_folder`,
-        `type=del&folder_id=${folderId}`,
+        `type=del&folder_id=${encodeURIComponent(folderId)}`,
       );
+      this.folderCache = null;
+      this.favoriteFolderCache.clear();
     },
     /**
      * load comics in a folder
@@ -768,14 +1365,15 @@ class JM extends ComicSource {
      * @returns {Promise<{comics: Comic[], maxPage: number}>}
      */
     loadComics: async (page, folder) => {
-      let order = this.loadSetting("favoriteOrder");
+      let order = this.loadSetting("favoriteOrder") || "mr";
+      let folderId = folder ? String(folder) : "0";
       let res = await this.get(
-        `${this.baseUrl}/favorite?folder_id=${folder}&page=${page}&o=${order}`,
+        `${this.baseUrl}/favorite?folder_id=${encodeURIComponent(folderId)}&page=${page}&o=${encodeURIComponent(order)}`,
       );
       let json = JSON.parse(res);
-      let total = json.total;
-      let maxPage = Math.ceil(total / 20);
-      let comics = json.list.map((e) => this.parseComic(e));
+      let total = Number(json.total) || 0;
+      let maxPage = Math.max(1, Math.ceil(total / 20));
+      let comics = this.parseComicList(json.list ?? []);
       return {
         comics: comics,
         maxPage: maxPage,
@@ -792,60 +1390,88 @@ class JM extends ComicSource {
      * @returns {Promise<ComicDetails>}
      */
     loadInfo: async (id) => {
-      if (id.startsWith("jm")) {
-        id = id.substring(2);
-      }
-      let res = await this.get(`${this.baseUrl}/album?id=${id}`);
-      let data = JSON.parse(res);
-      let author = data.author ?? [];
-      let works = data.works ?? [];
-      let actors = data.actors ?? [];
-      let chapters = new Map();
-      let series = (data.series ?? []).sort((a, b) => a.sort - b.sort);
-      for (let e of series) {
-        let title = e.name ?? "";
-        title = title.trim();
-        if (title.length === 0) {
-          title = `第${e["sort"]}話`;
-        }
-        let id = e.id.toString();
-        chapters.set(id, title);
-      }
-      if (chapters.size === 0) {
-        chapters.set(id, "第1話");
-      }
-      let tags = data.tags ?? [];
-      let related = data["related_list"].map(
-        (e) =>
-          new Comic({
-            id: e.id.toString(),
-            title: e.name,
-            subtitle: e.author ?? "",
-            cover: this.getCoverUrl(e.id),
-            description: e.description ?? "",
-          }),
+      id = this.normalizeId(id);
+      let res = await this.get(
+        `${this.baseUrl}/album?id=${encodeURIComponent(id)}`,
       );
-      let updateTimeStamp = data["addtime"];
-      let date = new Date(updateTimeStamp * 1000);
-      let updateDate = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-
+      let data = JSON.parse(res);
+      let seriesId = data.series_id;
+      if (
+        seriesId !== undefined &&
+        seriesId !== null &&
+        String(seriesId) !== "0" &&
+        String(seriesId) !== String(id)
+      ) {
+        id = String(seriesId);
+        res = await this.get(
+          `${this.baseUrl}/album?id=${encodeURIComponent(id)}`,
+        );
+        data = JSON.parse(res);
+      }
+      let authors = this.toList(data.author);
+      let works = this.toList(data.works);
+      let actors = this.toList(data.actors);
+      let chapters = new Map();
+      let series = Array.isArray(data.series) ? data.series.slice() : [];
+      series.sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0));
+      for (let e of series) {
+        let title = this.toText(e.name ?? "").trim();
+        if (title.length === 0) {
+          title = `第${e.sort}話`;
+        }
+        let epId = e.id !== undefined && e.id !== null ? e.id.toString() : "";
+        if (epId) {
+          chapters.set(epId, title);
+        }
+      }
+      let albumId =
+        data.id !== undefined && data.id !== null ? String(data.id) : id;
+      if (chapters.size === 0) {
+        chapters.set(albumId, "第1話");
+      }
+      let tags = this.toList(data.tags);
+      let relatedList = Array.isArray(data["related_list"])
+        ? data["related_list"]
+        : [];
+      let related = relatedList
+        .filter((e) => e && (e.id !== undefined && e.id !== null))
+        .map((e) => {
+          let rid = this.normalizeId(e.id);
+          return new Comic({
+            id: rid,
+            title: this.toText(e.name),
+            subtitle: this.toText(e.author ?? ""),
+            cover: this.getCoverUrl(rid),
+            description: this.toText(e.description ?? ""),
+          });
+        });
+      let uploadTime = this.formatDate(data.addtime);
+      let updateTime = this.formatDate(data.update_at) || uploadTime;
+      let isFavorite = !!(data.is_favorite ?? data.isFavorite ?? false);
+      this.comicFavoriteCache.set(albumId, isFavorite);
+      let view = [];
+      if (data.total_views !== undefined && data.total_views !== null) {
+        view = [String(data.total_views)];
+      }
       return new ComicDetails({
-        title: data.name,
-        cover: this.getCoverUrl(id),
-        description: data.description,
-        likesCount: Number(data.likes),
+        title: this.toText(data.name),
+        cover: this.getCoverUrl(albumId),
+        description: this.toText(data.description ?? ""),
+        likesCount: this.parseCount(data.likes),
+        commentCount: this.parseCount(data.comment_total),
         chapters: chapters,
         tags: {
-          Author: author,
+          Author: authors,
           Tag: tags,
           Work: works,
           Actor: actors,
-          View: data.total_views ? [data.total_views] : [],
+          View: view,
         },
         recommend: related,
-        isFavorite: data.is_favorite ?? false,
-        isLiked: data.liked ?? false,
-        updateTime: updateDate,
+        isFavorite: isFavorite,
+        isLiked: !!(data.liked ?? false),
+        updateTime: updateTime,
+        uploadTime: uploadTime,
       });
     },
     /**
@@ -902,7 +1528,9 @@ class JM extends ComicSource {
         num = remainder * 2 + 2;
       }
       if (num <= 1) {
-        return {};
+        return {
+          headers: this.getImgHeaders(),
+        };
       }
       return {
         headers: this.getImgHeaders(),
@@ -953,9 +1581,17 @@ class JM extends ComicSource {
      * @returns {Promise<void>}
      */
     likeComic: async (id, isLike) => {
-      let res = await this.post(`${this.baseUrl}/like`, `id=${id}`);
+      id = this.normalizeId(id);
+      let res = await this.post(
+        `${this.baseUrl}/like`,
+        `id=${encodeURIComponent(id)}`,
+      );
       let json = JSON.parse(res);
-      if (json.code !== 200 || json.status === "error") {
+      if (
+        (json.code !== undefined && json.code !== 200) ||
+        json.status === "error" ||
+        json.status === "fail"
+      ) {
         throw json.msg ?? "Failed to like/unlike comic";
       }
       return "ok";
@@ -969,25 +1605,55 @@ class JM extends ComicSource {
      * @returns {Promise<{comments: Comment[], maxPage: number?}>}
      */
     loadComments: async (comicId, subId, page, replyTo) => {
+      comicId = this.normalizeId(comicId);
+      if (replyTo) {
+        let target = String(this.normalizeId(replyTo));
+        if (page > 1) {
+          return {
+            comments: [],
+            maxPage: 1,
+          };
+        }
+        let replies = this.commentReplyCache.get(target);
+        if (!replies) {
+          let current = 1;
+          let totalPages = 1;
+          while (current <= totalPages && current <= 50) {
+            let res = await this.get(
+              `${this.baseUrl}/forum?mode=manhua&aid=${encodeURIComponent(comicId)}&page=${current}`,
+            );
+            let json = JSON.parse(res);
+            let list = Array.isArray(json.list) ? json.list : [];
+            this.cacheCommentReplies(list);
+            if (this.commentReplyCache.has(target)) {
+              replies = this.commentReplyCache.get(target);
+              break;
+            }
+            if (current === 1) {
+              let total = this.parseCount(json.total ?? list.length);
+              totalPages = Math.max(1, Math.ceil(total / 10));
+            }
+            if (list.length === 0) break;
+            current++;
+          }
+        }
+        return {
+          comments: (Array.isArray(replies) ? replies : []).map((e) =>
+            this.parseComment(e),
+          ),
+          maxPage: 1,
+        };
+      }
       let res = await this.get(
-        `${this.baseUrl}/forum?mode=manhua&aid=${comicId}&page=${page}`,
+        `${this.baseUrl}/forum?mode=manhua&aid=${encodeURIComponent(comicId)}&page=${page}`,
       );
       let json = JSON.parse(res);
-      const pageSize = 6;
+      let list = Array.isArray(json.list) ? json.list : [];
+      this.cacheCommentReplies(list);
+      let total = this.parseCount(json.total ?? list.length);
       return {
-        comments: json.list.map(
-          (e) =>
-            new Comment({
-              avatar: this.getAvatarUrl(e.photo),
-              userName: e.username,
-              time: e.addtime,
-              content: e.content.substring(
-                e.content.indexOf(">") + 1,
-                e.content.lastIndexOf("<"),
-              ),
-            }),
-        ),
-        maxPage: Math.floor(json.total / pageSize) + 1,
+        comments: list.map((e) => this.parseComment(e)),
+        maxPage: Math.max(1, Math.ceil(total / 10)),
       };
     },
     /**
@@ -999,18 +1665,39 @@ class JM extends ComicSource {
      * @returns {Promise<any>}
      */
     sendComment: async (comicId, subId, content, replyTo) => {
-      let res = await this.post(
-        `${this.baseUrl}/comment`,
-        `aid=${comicId}&comment=${encodeURIComponent(content)}&status=undefined`,
-      );
+      comicId = this.normalizeId(comicId);
+      let body = `aid=${encodeURIComponent(comicId)}&comment=${encodeURIComponent(content)}`;
+      if (replyTo) {
+        body += `&comment_id=${encodeURIComponent(this.normalizeId(replyTo))}`;
+      }
+      let res = await this.post(`${this.baseUrl}/comment`, body);
       let json = JSON.parse(res);
       if (json.status === "fail") {
         throw json.msg ?? "Failed to send comment";
       }
+      this.commentReplyCache.clear();
       return "ok";
     },
     // {string?} - regex string, used to identify comic id from user input
     idMatch: "^(\\d+|jm\\d+)$",
+    link: {
+      domains: [
+        "18comic.vip",
+        "18comic.org",
+        "18comic.biz",
+        "18comic.ink",
+        "jmcomicgo.org",
+        "jm365.work",
+      ],
+      linkToId: (url) => {
+        let text = String(url);
+        let match =
+          text.match(/\/album\/(\d+)/i) ||
+          text.match(/\/photo\/(\d+)/i) ||
+          text.match(/[?&](?:aid|id)=(\d+)/i);
+        return match ? match[1] : null;
+      },
+    },
     /**
      * [Optional] Handle tag click event
      * @param namespace {string}
@@ -1131,6 +1818,7 @@ class JM extends ComicSource {
       Work: "作品",
       Actor: "角色",
       View: "浏览量",
+      "Please login first": "请先登录",
     },
     zh_TW: {
       "Refresh Domain List": "刷新域名列表",
@@ -1150,6 +1838,7 @@ class JM extends ComicSource {
       Work: "作品",
       Actor: "角色",
       View: "瀏覽量",
+      "Please login first": "請先登入",
     },
   };
 }
